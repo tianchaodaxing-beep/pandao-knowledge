@@ -3,24 +3,61 @@
   const U = Pandao,
     B = Business;
   const app = U.mount({
+    id: "knowledge",
     title: "企业资料检索工具",
-    icon: "⌕",
     category: "资料与知识",
-    description: "导入文字资料，按关键词检索相关段落，查看文件名、行号与原文。",
+    eyebrow: "PANDAO // AI 资料雷达",
     repo: "https://github.com/tianchaodaxing-beep/pandao-knowledge",
   });
-  const examples = [
+  const PRESETS = [
     {
-      name: "演示-售后流程.md",
-      text: "# 售后流程\n\n客户申请退货后，客服核对订单与商品状态。退款金额以实际付款记录为依据。\n\n收到退货后，仓库记录商品数量、外观和配件。客服确认记录后处理退款。\n\n退货问题应在售后台账中记录，包括订单、原因、处理日期与结果。",
+      label: "中文客服 SOP",
+      query: "退货退款流程",
+      documents: [
+        {
+          name: "演示-售后流程.md",
+          text: "# 售后流程\n\n客户申请退货后，客服核对订单与商品状态。退款金额以实际付款记录为依据。\n\n收到退货后，仓库记录商品数量、外观和配件。客服确认记录后处理退款。\n\n退货问题应在售后台账中记录，包括订单、原因、处理日期与结果。",
+        },
+        {
+          name: "演示-采购流程.md",
+          text: "# 采购流程\n\n补货前核对现有库存、在途库存与近期销量。采购周期以供应方实际交付记录为依据。\n\n报价需要包含单价、包装数量、起订量、运输费用和有效期。\n\n供应方变更材料或交付日期时，采购人员需要更新记录并通知相关人员。",
+        },
+      ],
     },
     {
-      name: "演示-采购流程.md",
-      text: "# 采购流程\n\n补货前核对现有库存、在途库存与近期销量。采购周期以供应方实际交付记录为依据。\n\n报价需要包含单价、包装数量、起订量、运输费用和有效期。\n\n供应方变更材料或交付日期时，采购人员需要更新记录并通知相关人员。",
+      label: "한국어 고객지원 SOP",
+      query: "반품 신청",
+      documents: [
+        {
+          name: "반품-정책.md",
+          text: "# 반품 정책\n\n반품은 수령 후 7일 이내에 신청합니다. 상품 상태를 확인한 뒤 환불을 진행합니다.\n\n교환은 재고가 있을 때만 가능합니다. 배송비는 고객 부담입니다.",
+        },
+        {
+          name: "배송-안내.md",
+          text: "# 배송 안내\n\n주문 확인 후 1~2일 안에 출고합니다. 배송 조회는 주문번호로 확인합니다.",
+        },
+      ],
+    },
+    {
+      label: "English ops handbook",
+      query: "return ship",
+      documents: [
+        {
+          name: "returns-sop.md",
+          text: "# Returns\n\nReturns are accepted within 7 days after shipping. Refunds are issued after the warehouse checks the item.\n\nExchanges require available stock.",
+        },
+        {
+          name: "shipping-policy.md",
+          text: "# Shipping\n\nOrders ship within 2 business days. Tracking is sent by email.",
+        },
+      ],
     },
   ];
-  let docs = examples.map((d) => ({ ...d })),
-    results = [];
+  let docs = PRESETS[0].documents.map((d) => ({ ...d })),
+    results = [],
+    summary = B.searchSummary([], docs),
+    fileFilter = "all";
+
   const p = U.panel("资料库");
   const list = U.h("ul", { class: "file-list" });
   p.append(
@@ -37,14 +74,7 @@
           staged = staged.filter((d) => d.name !== f.name);
           staged.push({ name: f.name, text });
         }
-        if (staged.length > 100) throw Error("资料库最多100个文件");
-        if (staged.reduce((s, d) => s + d.text.length, 0) > 5 * 1024 * 1024)
-          throw Error("资料总量超过5 MB，请移除部分文件");
-        docs = staged;
-        results = [];
-        drawList();
-        render();
-        U.source("本机资料库：" + docs.length + "个文件");
+        commit(staged, "本机资料库：" + staged.length + "个文件");
         U.notice("资料已添加");
       },
       true,
@@ -52,20 +82,8 @@
     ),
     list,
     U.actions(
-      U.button("清空资料", () => {
-        docs = [];
-        results = [];
-        drawList();
-        render();
-        U.source("资料库为空");
-      }),
-      U.button("读取演示资料", () => {
-        docs = examples.map((d) => ({ ...d }));
-        drawList();
-        search();
-        U.source("演示数据");
-      }),
-      U.button("导出资料包", () =>
+      U.button("清空资料", U.run(() => commit([], "资料库为空"))),
+      U.button("导出资料包", U.run(() =>
         U.download(
           "资料库.json",
           JSON.stringify(
@@ -75,7 +93,7 @@
           ),
           "application/json",
         ),
-      ),
+      )),
     ),
   );
   const importPack = U.fileInput(
@@ -114,20 +132,28 @@
         5 * 1024 * 1024
       )
         throw Error("资料总量超过5 MB");
-      docs = data.documents;
-      results = [];
-      drawList();
-      render();
-      U.source("资料包：" + file.name);
+      commit(data.documents, "资料包：" + file.name);
     },
     false,
     ".json",
   );
   p.append(importPack);
   app.input.append(p);
-  const q = U.panel("检索"),
-    query = U.field("关键词或问题", "query", "退货退款流程"),
-    count = U.field("结果数量", "limit", 10, "number");
+
+  const quick = U.panel("快速粘贴建档");
+  const noteName = U.field("资料名称", "note-name", "快速粘贴笔记.txt");
+  const noteText = U.field("粘贴正文", "note-text", "", "textarea");
+  quick.append(
+    noteName.wrap,
+    noteText.wrap,
+    U.h("p", { class: "hint", text: "粘贴一段文字即可建档，不需要先存成文件。" }),
+    U.actions(U.button("加入资料库", U.run(addNote), true)),
+  );
+  app.input.append(quick);
+
+  const q = U.panel("检索");
+  const query = U.field("关键词或问题", "query", PRESETS[0].query);
+  const count = U.field("结果数量", "limit", 10, "number");
   q.append(
     query.wrap,
     count.wrap,
@@ -140,29 +166,54 @@
     }
   });
   app.input.append(q);
+
   const out = U.panel("检索结果");
   app.output.append(out);
+
+  function commit(next, sourceText) {
+    if (next.length > 100) throw Error("资料库最多100个文件");
+    if (next.reduce((s, d) => s + d.text.length, 0) > 5 * 1024 * 1024)
+      throw Error("资料总量超过5 MB，请移除部分文件");
+    docs = next;
+    results = [];
+    fileFilter = "all";
+    drawList();
+    render();
+    U.source(sourceText);
+  }
+  function addNote() {
+    const name = noteName.input.value.trim();
+    const text = noteText.input.value;
+    if (!name) throw Error("请填写资料名称");
+    if (!text.trim()) throw Error("请粘贴正文内容");
+    const staged = docs.filter((d) => d.name !== name);
+    staged.push({ name, text });
+    U.markEdited();
+    commit(staged, "本机资料库：" + staged.length + "个文件");
+    noteText.input.value = "";
+    U.notice("已加入资料库：" + name);
+  }
   function drawList() {
     U.clear(list);
     for (const [i, d] of docs.entries())
       list.append(
         U.h("li", {}, [
-          d.name + " · " + d.text.length + "字 ",
-          U.button("移除", () => {
-            docs.splice(i, 1);
-            drawList();
-            results = [];
-            render();
-          }),
+          U.h("span", { text: d.name + " · " + d.text.length + "字" }),
+          U.button("移除", U.run(() => {
+            const next = docs.filter((_, index) => index !== i);
+            U.markEdited();
+            commit(next, "本机资料库：" + next.length + "个文件");
+          })),
         ]),
       );
     if (!docs.length)
-      list.append(U.h("li", { text: "请选择文字资料或读取演示资料。" }));
+      list.append(U.h("li", {}, U.h("span", { text: "请选择文字资料、粘贴正文或读取预设。" })));
   }
   function search() {
     if (!docs.length) throw Error("请先添加资料");
     const limit = B.num(count.input.value, "结果数量", 1, 50);
     results = B.search(docs, query.input.value, Math.floor(limit));
+    fileFilter = "all";
     render();
   }
   function highlighted(text) {
@@ -188,21 +239,78 @@
     }
     return frag;
   }
+  function visible() {
+    if (fileFilter === "all") return results;
+    return results.filter((r) => r.name === fileFilter);
+  }
+  async function copy(text, message) {
+    await U.copyText(text);
+    U.notice(message);
+  }
+  function renderHud() {
+    const chars = docs.reduce((s, d) => s + d.text.length, 0);
+    U.hud({
+      eyebrow: "PANDAO // AI 资料雷达",
+      kpi: results.length,
+      unit: "段命中",
+      badge: results.length ? "已命中" : "无命中",
+      metrics: [
+        ["已载入文档", docs.length + " 个 · " + chars + " 字"],
+        ["覆盖文档数", summary.matchedFiles + " / " + docs.length],
+      ],
+      status: results.length ? "已按相关度排序" : "请换关键词再试",
+      tone: results.length ? "healthy" : "thin",
+    });
+  }
   function render() {
+    summary = B.searchSummary(results, docs);
+    renderHud();
     U.clear(out).append(
       U.h("div", { class: "panel-heading" }, [
         U.h("h2", { text: "检索结果" }),
         U.h("span", { class: "tag", text: results.length + "条" }),
       ]),
     );
-    if (!results.length)
+    if (!results.length) {
       out.append(
-        U.h("p", {
-          class: "empty",
-          text: "没有匹配内容。请换用资料中的关键词。",
-        }),
+        U.h("p", { class: "empty", text: "没有匹配内容。请换用资料中的关键词。" }),
       );
-    for (const r of results)
+      return;
+    }
+    const pills = U.h("div", { class: "pills" });
+    pills.append(
+      U.h(
+        "button",
+        {
+          type: "button",
+          class: "pill",
+          "aria-pressed": String(fileFilter === "all"),
+          onclick: U.run(() => {
+            fileFilter = "all";
+            render();
+          }),
+        },
+        [U.h("span", { text: "全部文件" }), U.h("b", { text: String(results.length) })],
+      ),
+    );
+    for (const file of summary.files)
+      pills.append(
+        U.h(
+          "button",
+          {
+            type: "button",
+            class: "pill",
+            "aria-pressed": String(fileFilter === file.name),
+            onclick: U.run(() => {
+              fileFilter = file.name;
+              render();
+            }),
+          },
+          [U.h("span", { text: file.name }), U.h("b", { text: String(file.count) })],
+        ),
+      );
+    out.append(pills);
+    for (const r of visible())
       out.append(
         U.h("article", { class: "result-card" }, [
           U.h("div", {
@@ -211,31 +319,86 @@
           }),
           U.h("div", { class: "excerpt" }, highlighted(r.text)),
           U.actions(
-            U.button("下载原文文件", () => {
+            U.button("复制正文", U.run(() => copy(B.formatCitation(r, false), "正文已复制"))),
+            U.button("复制带出处引用", U.run(() => copy(B.formatCitation(r, true), "带出处引用已复制"))),
+            U.button("下载原文文件", U.run(() => {
               const doc = docs.find((d) => d.name === r.name);
-              U.download(doc.name, doc.text);
-            }),
+              if (doc) U.download(doc.name, doc.text);
+            })),
           ),
         ]),
       );
-    if (results.length)
-      out.append(
-        U.actions(
-          U.button("导出检索结果", () =>
-            U.exportRows(
-              "资料检索.xlsx",
-              results.map((r) => ({
-                文件: r.name,
-                起始行: r.start,
-                结束行: r.end,
-                原文: r.text,
-              })),
-            ),
+    out.append(
+      U.actions(
+        U.button("导出检索结果", U.run(() =>
+          U.exportRows(
+            "资料检索.xlsx",
+            visible().map((r) => ({
+              文件: r.name,
+              起始行: r.start,
+              结束行: r.end,
+              原文: r.text,
+            })),
           ),
-        ),
-      );
+        )),
+        U.button("打印检索报告", U.run(() => window.print())),
+      ),
+    );
   }
+
+  function applyPreset(preset) {
+    docs = preset.documents.map((d) => ({ ...d }));
+    query.input.value = preset.query;
+    results = [];
+    fileFilter = "all";
+    drawList();
+    search();
+    U.source("预设：" + preset.label, { isDemo: true });
+  }
+  function snapshot() {
+    return {
+      documents: docs.map((d) => ({ ...d })),
+      query: query.input.value,
+    };
+  }
+  function restore(state) {
+    if (!state) return;
+    docs = state.documents.map((d) => ({ ...d }));
+    query.input.value = state.query;
+    results = [];
+    fileFilter = "all";
+    drawList();
+    search();
+  }
+  U.presets(
+    PRESETS.map((preset) => ({
+      label: preset.label,
+      apply: () => applyPreset(preset),
+    })),
+    { active: 0, capture: snapshot, restore },
+  );
+
+  const topActions = document.querySelector("#top-actions");
+  const printButton = U.button("打印", U.run(() => window.print()));
+  printButton.prepend(U.icon("print"));
+  const exportButton = U.button(
+    "导出结果",
+    U.run(() =>
+      U.exportRows(
+        "资料检索.xlsx",
+        visible().map((r) => ({
+          文件: r.name,
+          起始行: r.start,
+          结束行: r.end,
+          原文: r.text,
+        })),
+      ),
+    ),
+  );
+  exportButton.prepend(U.icon("save"));
+  topActions.append(exportButton, printButton);
+
   drawList();
   search();
-  U.source("演示数据");
+  U.source("演示数据", { isDemo: true });
 })();

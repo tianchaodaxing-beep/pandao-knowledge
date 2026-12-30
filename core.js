@@ -106,17 +106,247 @@
             : "库存充足",
     };
   }
+  function resolveDate(value) {
+    if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
+    if (typeof value === "string" && value.trim()) {
+      const parsed = new Date(value.trim() + "T12:00:00");
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+    return new Date();
+  }
+  const RISK_ORDER = [
+    "现货断货",
+    "现货告急",
+    "需要补货",
+    "无销量参考",
+    "库存充足",
+  ];
+  function riskRank(risk) {
+    const index = RISK_ORDER.indexOf(risk);
+    return index < 0 ? RISK_ORDER.length : index;
+  }
+  function sortByRisk(rows, key = "stockoutRisk") {
+    return (rows || [])
+      .slice()
+      .sort((a, b) => riskRank(a && a[key]) - riskRank(b && b[key]));
+  }
+  // v1.1.0: 穿透在途库存遮蔽，暴露现货断货与现货告急，并给出预计断货日与整箱建议。
+  function inventoryAnalysis(row, today) {
+    const base = inventory(row);
+    const daily = num(row.daily, "日均销量", 0),
+      stock = num(row.stock, "现有库存", 0),
+      inbound = num(row.inbound, "在途库存", 0),
+      committed = num(row.committed, "已占用库存", 0),
+      lead = num(row.lead, "采购周期", 0),
+      pack = num(row.pack, "包装数量", 0.000001);
+    const available = round(Math.max(stock - committed, 0));
+    const coverage = base.coverage;
+    let stockoutRisk, tone;
+    if (daily === 0) {
+      stockoutRisk = "无销量参考";
+      tone = "healthy";
+    } else if (available <= 0) {
+      stockoutRisk = "现货断货";
+      tone = "loss";
+    } else if (coverage !== null && coverage < lead) {
+      stockoutRisk = "现货告急";
+      tone = "loss";
+    } else if (base.status === "需要补货") {
+      stockoutRisk = "需要补货";
+      tone = "thin";
+    } else {
+      stockoutRisk = "库存充足";
+      tone = "healthy";
+    }
+    const cartons = base.suggestion > 0 ? Math.ceil(base.suggestion / pack) : 0;
+    const days = coverage === null ? null : Math.floor(coverage);
+    return {
+      sku: base.sku,
+      available,
+      inbound: round(inbound),
+      committed: round(committed),
+      daily: round(daily),
+      lead: round(lead),
+      pack: round(pack),
+      position: base.position,
+      reorder: base.reorder,
+      target: base.target,
+      suggestion: base.suggestion,
+      coverage,
+      status: base.status,
+      stockoutRisk,
+      tone,
+      cartons,
+      orderInDays: days === null ? null : days - lead,
+      stockoutDate: days === null ? "" : dateString(resolveDate(today), days),
+      masked: inbound > 0 && available <= 0,
+    };
+  }
+  const ACTIONABLE_RISKS = ["现货断货", "现货告急", "需要补货"];
+  function formatPurchaseOrder(rows, options = {}) {
+    const list = (rows || []).filter(
+      (r) =>
+        r &&
+        (ACTIONABLE_RISKS.includes(r.stockoutRisk) ||
+          (options.all === true && r.suggestion > 0)),
+    );
+    if (!list.length) return "";
+    const title = options.title || "采购催货单";
+    const lines = [title + "（共 " + list.length + " 个商品）"];
+    list.forEach((r, index) => {
+      const coverage =
+        r.coverage === null || r.coverage === undefined ? "—" : r.coverage;
+      const suggestion = r.suggestion === undefined ? 0 : r.suggestion;
+      const cartons = r.cartons === undefined ? 0 : r.cartons;
+      const inbound = r.inbound === undefined || r.inbound === null ? 0 : r.inbound;
+      lines.push(
+        index +
+          1 +
+          ". " +
+          r.sku +
+          "｜" +
+          r.stockoutRisk +
+          "｜现货可售 " +
+          coverage +
+          " 天｜建议补货 " +
+          suggestion +
+          " 件（" +
+          cartons +
+          " 箱）｜在途 " +
+          inbound +
+          " 件",
+      );
+    });
+    return lines.join("\n");
+  }
   function normalize(value, fold = true) {
     const s = String(value ?? "")
       .normalize("NFKC")
       .trim();
     return fold ? s.toLocaleLowerCase() : s;
   }
+  const CURRENCY_SYMBOLS = /[₩$¥￥€£₹₽₺₴₦฿₫₱₲₵₸원]/g;
+  const CURRENCY_CODES =
+    /^(?:KRW|USD|CNY|RMB|EUR|JPY|GBP|HKD|SGD|TWD|AUD|CAD)(?=[-+(\d])/i;
+  const CURRENCY_CODES_TAIL =
+    /(?:KRW|USD|CNY|RMB|EUR|JPY|GBP|HKD|SGD|TWD|AUD|CAD)$/i;
+  // v1.1.0: 默认保持旧行为（只去千分位）；stripCurrency 时额外识别币种符号与会计括号。
+  function parseAmount(value, options = {}) {
+    const strip = !!(options && options.stripCurrency === true);
+    if (typeof value === "number")
+      return Number.isFinite(value) ? value : null;
+    if (value === null || value === undefined) return null;
+    let text = String(value).normalize("NFKC").trim();
+    if (!text) return null;
+    if (!strip) {
+      const plain = Number(text.replace(/,/g, ""));
+      return Number.isFinite(plain) ? plain : null;
+    }
+    let negative = false;
+    const paren = /^\(([\s\S]*)\)$/.exec(text);
+    if (paren) {
+      negative = true;
+      text = paren[1].trim();
+    }
+    text = text.replace(/[\s\u00a0\u202f\u2007]/g, "");
+    text = text.replace(CURRENCY_SYMBOLS, "");
+    text = text.replace(CURRENCY_CODES, "");
+    text = text.replace(CURRENCY_CODES_TAIL, "");
+    if (/-$/.test(text) && /\d/.test(text.slice(0, -1))) {
+      negative = !negative;
+      text = text.slice(0, -1);
+    }
+    const cleaned = text.replace(/,/g, "");
+    if (!cleaned || !/\d/.test(cleaned) || /[^\d.+\-eE]/.test(cleaned))
+      return null;
+    const parsed = Number(cleaned);
+    if (!Number.isFinite(parsed)) return null;
+    return negative ? -Math.abs(parsed) : parsed;
+  }
+  const AMOUNT_HEADER_STRONG =
+    /(金额|到账|实收|应收|应付|结算|收款|付款|合计|总计|amount|total|settlement|payment|paid|value|금액|정산|결제|입금|출금|매출|합계)/i;
+  const AMOUNT_HEADER_WEAK =
+    /(单价|价格|售价|费用|运费|price|fee|cost|단가|가격|요금|운임)/i;
+  function detectAmountHeader(headers) {
+    const list = (headers || []).map((name) => String(name ?? ""));
+    return (
+      list.find((name) => AMOUNT_HEADER_STRONG.test(name)) ||
+      list.find((name) => AMOUNT_HEADER_WEAK.test(name)) ||
+      ""
+    );
+  }
+  const OK_STATUS = ["一致", "匹配成功"];
+  function isException(result) {
+    return !!result && !OK_STATUS.includes(result.status);
+  }
+  function exceptionResults(results) {
+    return (results || []).filter(isException);
+  }
+  function exportRows(results, options = {}) {
+    const list = options.exceptionsOnly
+      ? exceptionResults(results)
+      : (results || []).slice();
+    return list.map((r) => ({
+      匹配值: r.key,
+      结果: r.status,
+      左表行数: r.leftCount,
+      右表行数: r.rightCount,
+      左表金额: r.leftAmount,
+      右表金额: r.rightAmount,
+      差额: r.difference,
+    }));
+  }
+  function reconcileSummary(results) {
+    const list = results || [];
+    const total = list.length;
+    const ok = list.filter((r) => OK_STATUS.includes(r.status)).length;
+    let sumLeft = 0,
+      sumRight = 0,
+      absDiff = 0,
+      amountGroups = 0,
+      invalidAmounts = 0;
+    const counts = {};
+    for (const r of list) {
+      counts[r.status] = (counts[r.status] || 0) + 1;
+      const la = typeof r.leftAmount === "number" ? r.leftAmount : null;
+      const ra = typeof r.rightAmount === "number" ? r.rightAmount : null;
+      if (la !== null) sumLeft += la;
+      if (ra !== null) sumRight += ra;
+      if (la !== null && ra !== null) amountGroups++;
+      if (typeof r.difference === "number") absDiff += Math.abs(r.difference);
+      if (r.status === "金额无效") invalidAmounts++;
+    }
+    return {
+      total,
+      ok,
+      exceptions: total - ok,
+      sumLeft: round(sumLeft),
+      sumRight: round(sumRight),
+      netDiff: round(sumLeft - sumRight),
+      absDiff: round(absDiff),
+      matchRate: total ? round((ok / total) * 100) : 0,
+      amountGroups,
+      invalidAmounts,
+      counts,
+    };
+  }
   function reconcile(left, right, config) {
     if (!config.keys || !config.keys.length)
       throw Error("请选择至少一个匹配列");
     const tolerance = num(config.tolerance, "允许差额", 0);
     const folds = config.ignoreCase !== false;
+    const stripCurrency = config.stripCurrency === true;
+    const aggregate = config.aggregateDuplicates === true;
+    const parse = (value) => parseAmount(value, { stripCurrency });
+    const sumAmounts = (rows, column) => {
+      let total = 0;
+      for (const row of rows) {
+        const value = parse(row[column]);
+        if (value === null) return null;
+        total += value;
+      }
+      return total;
+    };
     const maps = [new Map(), new Map()],
       invalid = [];
     [left, right].forEach((rows, side) =>
@@ -149,19 +379,40 @@
         difference = "",
         la = "",
         ra = "";
-      if (a.length > 1 || b.length > 1) status = "匹配值重复";
+      const duplicated = a.length > 1 || b.length > 1;
+      if (duplicated && !aggregate) status = "匹配值重复";
       else if (!a.length) status = "仅右表存在";
       else if (!b.length) status = "仅左表存在";
       else if (config.leftAmount && config.rightAmount) {
-        try {
-          la = num(a[0][config.leftAmount], "左表金额");
-          ra = num(b[0][config.rightAmount], "右表金额");
-          difference = round(la - ra);
-          status = Math.abs(la - ra) <= tolerance + 1e-9 ? "一致" : "金额不同";
-        } catch (e) {
+        const rawLeft = aggregate
+          ? a.map((row) => row[config.leftAmount]).join(" + ")
+          : a[0][config.leftAmount];
+        const rawRight = aggregate
+          ? b.map((row) => row[config.rightAmount]).join(" + ")
+          : b[0][config.rightAmount];
+        const leftValue = aggregate
+          ? sumAmounts(a, config.leftAmount)
+          : parse(a[0][config.leftAmount]);
+        const rightValue = aggregate
+          ? sumAmounts(b, config.rightAmount)
+          : parse(b[0][config.rightAmount]);
+        if (leftValue === null || rightValue === null) {
           status = "金额无效";
-          la = a[0][config.leftAmount];
-          ra = b[0][config.rightAmount];
+          la = rawLeft;
+          ra = rawRight;
+        } else {
+          try {
+            la = leftValue;
+            ra = rightValue;
+            difference = round(la - ra);
+            status =
+              Math.abs(la - ra) <= tolerance + 1e-9 ? "一致" : "金额不同";
+          } catch (e) {
+            status = "金额无效";
+            la = rawLeft;
+            ra = rawRight;
+            difference = "";
+          }
         }
       } else status = "匹配成功";
       results.push({
@@ -299,6 +550,98 @@
     }
     return out;
   }
+  // v1.1.0: 韩文助词剥离 + 英文复数/词形回退，提升召回且保持旧检索结果兼容。
+  const KO_SUFFIXES = [
+    "에서는",
+    "에게서",
+    "으로는",
+    "이라고",
+    "라고서",
+    "했습니다",
+    "합니다",
+    "습니다",
+    "입니다",
+    "됩니다",
+    "해요",
+    "해서",
+    "하며",
+    "하고",
+    "하지만",
+    "까지",
+    "부터",
+    "에게",
+    "한테",
+    "에서",
+    "으로",
+    "처럼",
+    "보다",
+    "마다",
+    "밖에",
+    "조차",
+    "마저",
+    "만큼",
+    "이나",
+    "거나",
+    "라도",
+    "든지",
+    "이랑",
+    "라고",
+    "은",
+    "는",
+    "이",
+    "가",
+    "을",
+    "를",
+    "의",
+    "에",
+    "로",
+    "과",
+    "와",
+    "도",
+    "만",
+    "랑",
+    "서",
+  ].sort((a, b) => b.length - a.length);
+  function koreanStems(word) {
+    const out = [];
+    if (word.length < 3) return out;
+    for (const suffix of KO_SUFFIXES) {
+      if (word.length - suffix.length >= 2 && word.endsWith(suffix)) {
+        out.push(word.slice(0, word.length - suffix.length));
+        break;
+      }
+    }
+    if (!out.length) out.push(word.slice(0, 2));
+    return out.filter((stem) => stem && stem !== word);
+  }
+  function englishStems(word) {
+    const out = [];
+    if (word.length <= 3) return out;
+    if (word.endsWith("ies")) out.push(word.slice(0, -3) + "y");
+    if (word.endsWith("es")) out.push(word.slice(0, -2));
+    if (word.endsWith("s") && !word.endsWith("ss")) out.push(word.slice(0, -1));
+    if (word.endsWith("ing")) {
+      const base = word.slice(0, -3);
+      out.push(base);
+      if (base.length > 2 && base[base.length - 1] === base[base.length - 2])
+        out.push(base.slice(0, -1));
+      out.push(base + "e");
+    }
+    if (word.endsWith("ed")) {
+      const base = word.slice(0, -2);
+      out.push(base);
+      if (base.length > 2 && base[base.length - 1] === base[base.length - 2])
+        out.push(base.slice(0, -1));
+    }
+    return out.filter((stem) => stem.length >= 3 && stem !== word);
+  }
+  function expandTerm(token) {
+    if (/^[\uac00-\ud7af]+$/.test(token))
+      return [token, ...koreanStems(token)];
+    if (/^[a-z0-9]+$/.test(token))
+      return [token, ...englishStems(token)];
+    return [token];
+  }
   function tokenize(text) {
     const norm = String(text).normalize("NFKC").toLocaleLowerCase();
     const words =
@@ -310,7 +653,13 @@
         else
           for (let i = 0; i < word.length - 1; i++)
             tokens.push(word.slice(i, i + 2));
-      } else tokens.push(word);
+      } else if (/^[\uac00-\ud7af]+$/.test(word)) {
+        tokens.push(word);
+        for (const stem of koreanStems(word)) tokens.push(stem);
+      } else {
+        tokens.push(word);
+        for (const stem of englishStems(word)) tokens.push(stem);
+      }
     }
     return tokens;
   }
@@ -351,10 +700,15 @@
     if (!terms.length) throw Error("请输入至少一个文字或数字关键词");
     const corpus = chunks(documents);
     if (!corpus.length) return [];
+    const variants = terms.map((term) => expandTerm(term));
+    const sets = corpus.map((chunk) => new Set(chunk.tokens));
     const average =
       corpus.reduce((s, c) => s + c.tokens.length, 0) / corpus.length || 1;
     const frequency = new Map(
-      terms.map((t) => [t, corpus.filter((c) => c.tokens.includes(t)).length]),
+      terms.map((term, index) => [
+        term,
+        sets.filter((set) => variants[index].some((v) => set.has(v))).length,
+      ]),
     );
     const phrase = normalize(query);
     return corpus
@@ -363,11 +717,13 @@
           matched = 0;
         const counts = new Map();
         for (const t of c.tokens) counts.set(t, (counts.get(t) || 0) + 1);
-        for (const t of terms) {
-          const count = counts.get(t) || 0;
+        for (const [index, term] of terms.entries()) {
+          let count = 0;
+          for (const variant of variants[index])
+            count = Math.max(count, counts.get(variant) || 0);
           if (count) {
             matched++;
-            const df = frequency.get(t);
+            const df = frequency.get(term);
             const idf = Math.log(1 + (corpus.length - df + 0.5) / (df + 0.5));
             score +=
               (idf * count * 2.2) /
@@ -381,14 +737,51 @@
       .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
       .slice(0, limit);
   }
+  function searchSummary(results, documents = []) {
+    const list = results || [];
+    const files = new Map();
+    for (const result of list)
+      files.set(result.name, (files.get(result.name) || 0) + 1);
+    const distribution = [...files.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    const totalFiles = Array.isArray(documents)
+      ? documents.length
+      : distribution.length;
+    return {
+      hits: list.length,
+      matchedFiles: distribution.length,
+      totalFiles,
+      files: distribution,
+      coverage: totalFiles ? round((distribution.length / totalFiles) * 100) : 0,
+    };
+  }
+  function formatCitation(result, withCitation = true) {
+    const text = String(result && result.text !== undefined ? result.text : "");
+    if (!withCitation) return text;
+    const name = result && result.name ? String(result.name) : "";
+    const start = result && result.start !== undefined ? result.start : "";
+    const end = result && result.end !== undefined ? result.end : "";
+    return text + "\n—— " + name + " 第" + start + "至" + end + "行";
+  }
   return {
     num,
     round,
     profit,
     quote,
     inventory,
+    inventoryAnalysis,
+    riskRank,
+    sortByRisk,
+    formatPurchaseOrder,
     normalize,
+    parseAmount,
+    detectAmountHeader,
     reconcile,
+    reconcileSummary,
+    isException,
+    exceptionResults,
+    exportRows,
     cleanRows,
     dateString,
     dateIn,
@@ -396,5 +789,7 @@
     tokenize,
     chunks,
     search,
+    searchSummary,
+    formatCitation,
   };
 });

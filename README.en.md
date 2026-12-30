@@ -8,6 +8,14 @@ Runs locally in your browser. No account or paid API is required. Demo data is f
 
 [Open online](https://tianchaodaxing-beep.github.io/pandao-knowledge/?lang=en) · [Download](https://github.com/tianchaodaxing-beep/pandao-knowledge/releases/latest) · [All projects](https://github.com/tianchaodaxing-beep/pandao-open-tools)
 
+
+## What's new in 1.1.0
+
+- Improves recall for Korean particles and English word forms: `반품 신청` now matches “반품은 … 신청합니다”, and `return ship` matches “Returns … shipping”.
+- Adds one-click copy of the passage and of a cited quote (file name plus line range) on every result card.
+- Adds an inline quick-paste note builder and per-file filtering of search results.
+- Adds three multilingual presets with one-step undo, the bright porcelain flagship interface, and an auto-hiding “Demo data” badge.
+
 ## Getting started
 
 Download and extract the ZIP, then open `index.html`. On Windows you can double-click `Start-tool.cmd`. Keep the entire extracted folder together. Click **English** in the header; use the same button to return to Chinese. Language selection preserves current inputs. Use `?lang=en` for a direct English page.
